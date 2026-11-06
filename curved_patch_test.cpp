@@ -1,4 +1,4 @@
-#include <CGAL/Simple_cartesian.h>
+#include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
 #include <CGAL/Surface_mesh.h>
 #include <CGAL/Polygon_mesh_processing/triangulate_faces.h>
 #include <CGAL/Polygon_mesh_processing/triangulate_hole.h>
@@ -35,7 +35,7 @@ int main(int argc, char* argv[])
 
     std::vector<Mesh::Halfedge_index> border_cycles;
 
-    CGAL::extract_boundary_cycles(
+    PMP::extract_boundary_cycles(
         mesh,
         std::back_inserter(border_cycles)
     );

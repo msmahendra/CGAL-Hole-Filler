@@ -2,8 +2,8 @@
 #include <CGAL/Surface_mesh.h>
 #include <CGAL/linear_least_squares_fitting_3.h>
 #include <CGAL/Polygon_mesh_processing/triangulate_faces.h>
-#include <CGAL/boost/graph/border.h>
-#include <CGAL/IO/polygon_mesh_io.h>
+#include <CGAL/Polygon_mesh_processing/border.h>
+#include <CGAL/boost/graph/IO/polygon_mesh_io.h>
 #include <CGAL/boost/graph/helpers.h>
 
 #include <iostream>
@@ -35,7 +35,7 @@ int main(int argc, char* argv[])
     PMP::triangulate_faces(mesh);
 
     std::vector<Mesh::Halfedge_index> cycles;
-    CGAL::extract_boundary_cycles(
+    PMP::extract_boundary_cycles(
         mesh, std::back_inserter(cycles));
 
     std::cout << "BOUNDARY GEOMETRY REPORT\n";
