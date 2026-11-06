@@ -4,8 +4,8 @@
 #include <CGAL/Polygon_mesh_processing/triangulate_hole.h>
 #include <CGAL/Polygon_mesh_processing/triangulate_faces.h>
 #include <CGAL/boost/graph/helpers.h>
-#include <CGAL/boost/graph/border.h>
-#include <CGAL/IO/polygon_mesh_io.h>
+#include <CGAL/Polygon_mesh_processing/border.h>
+#include <CGAL/boost/graph/IO/polygon_mesh_io.h>
 #include <CGAL/boost/graph/Euler_operations.h>
 #include <CGAL/Polygon_mesh_processing/connected_components.h>
 #include <CGAL/Polygon_mesh_processing/merge_border_vertices.h>
@@ -59,8 +59,8 @@ int main(int argc, char* argv[])
         << adaptive_flat_strength << "\n";
    
 
-    const std::string input = "C:/CGAL_Project/test_output.obj";
-    const std::string output = "C:/CGAL_Project/adaptive_flat_test.obj";
+    const std::string input = argv[1];
+    const std::string output = argv[2];
 
     Mesh mesh;
 
@@ -71,264 +71,11 @@ int main(int argc, char* argv[])
         std::cerr << "ERROR: Could not read mesh.\n";
         return 2;
     }
-    std::cout << "Checking mesh for duplicate-position vertices...\n";
-
-    std::size_t duplicate_count = 0;
-
-    for (auto v1 : mesh.vertices())
-    {
-        for (auto v2 : mesh.vertices())
-        {
-            if (v1.idx() >= v2.idx())
-                continue;
-
-            if (mesh.point(v1) == mesh.point(v2))
-            {
-                ++duplicate_count;
-                std::cout << "Duplicate vertices found: "
-                    << v1.idx() << " and " << v2.idx() << "\n";
-            }
-        }
-    }
-
-    std::cout << "Duplicate-position pairs: "
-        << duplicate_count << "\n";
-    std::cout << "\n--- DUPLICATE VERTEX FACE CHECK ---\n";
-
-    int check_vertices[] = {
-        18, 20, 26714, 26715, 78271, 78272, 40592, 40770
-    };
-
-    for (int id : check_vertices)
-    {
-        auto v = Mesh::Vertex_index(id);
-
-        std::cout << "\nVertex " << id << " faces: ";
-
-        for (auto f : mesh.faces())
-        {
-            auto h = mesh.halfedge(f);
-            auto h1 = h;
-
-            do
-            {
-                if (mesh.target(h1) == v)
-                {
-                    std::cout << f.idx() << " ";
-                    break;
-                }
-
-                h1 = mesh.next(h1);
-
-            } while (h1 != h);
-        }
-
-        std::cout << "\n";
-    }
-    std::cout << "\n--- DUPLICATE REGION FACE GEOMETRY ---\n";
-
-    int check_faces[] = {
-        51396, 51397, 51398, 154743,
-        78840, 79137
-    };
-
-    for (int id : check_faces)
-    {
-        for (auto f : mesh.faces())
-        {
-            if (f.idx() != id)
-                continue;
-
-            std::cout << "\nFace " << id << ": ";
-
-            auto h = mesh.halfedge(f);
-            auto h1 = h;
-
-            do
-            {
-                auto v = mesh.target(h1);
-                auto p = mesh.point(v);
-
-                std::cout << v.idx() << " ("
-                    << p.x() << ", "
-                    << p.y() << ", "
-                    << p.z() << ") ";
-
-                h1 = mesh.next(h1);
-
-            } while (h1 != h);
-
-            std::cout << "\n";
-            break;
-        }
-    }
-
-    std::cout << "\n--- DEGENERATE FACE CONNECTIVITY ---\n";
-
-    int test_faces[] = { 19, 20, 51396, 51397, 51398, 154743, 78840, 79137 };
-
-    for (int id : test_faces)
-    {
-        for (auto f : mesh.faces())
-        {
-            if (f.idx() != id)
-                continue;
-
-            std::cout << "\nFace " << id << " adjacent faces: ";
-
-            auto h = mesh.halfedge(f);
-            auto h1 = h;
-
-            do
-            {
-                auto opposite_h = mesh.opposite(h1);
-                auto adjacent_f = mesh.face(opposite_h);
-
-                if (adjacent_f != Mesh::null_face())
-                    std::cout << adjacent_f.idx() << " ";
-                else
-                    std::cout << "[BOUNDARY] ";
-
-                h1 = mesh.next(h1);
-
-            } while (h1 != h);
-
-            std::cout << "\n";
-            break;
-        }
-    }
-    std::cout << "\n--- COLLAPSED CLUSTER VERTEX CHECK ---\n";
-
-    int test_vertices[] = { 26714, 26715, 78271, 78272 };
-
-    for (int id : test_vertices)
-    {
-        auto v = Mesh::Vertex_index(id);
-
-        std::cout << "\nVertex " << id << " connected vertices: ";
-
-        for (auto h : CGAL::halfedges_around_target(v, mesh))
-        {
-            auto other = mesh.source(h);
-            std::cout << other.idx() << " ";
-        }
-
-        std::cout << "\n";
-    }
-    std::cout << "\n--- TEST REPAIR: REMOVE COLLAPSED FACES ---\n";
-
-    
-
-    std::cout << "Triangulation successful.\n";
-
     std::cout << "Mesh loaded: "
               << num_vertices(mesh) << " vertices, "
               << num_faces(mesh) << " faces.\n";
 
-    // Collect all original boundary cycles.
-    // TEST ONLY: Work on a separate copy of the original mesh.
     Mesh test_mesh = mesh;
-
-    std::cout << "\n--- COLLAPSED CLUSTER TEST ---\n";
-
-    std::vector<Mesh::Face_index> collapsed_faces;
-
-    int target_faces[] = { 51396, 51397, 51398, 154743 };
-
-    for (int id : target_faces)
-    {
-        auto f = Mesh::Face_index(id);
-
-        if (f != Mesh::null_face())
-        {
-            collapsed_faces.push_back(f);
-        }
-    }
-
-    std::cout << "Collapsed faces identified: "
-        << collapsed_faces.size() << "\n";
-    std::size_t degenerate_count = 0;
-
-    for (auto f : collapsed_faces)
-    {
-        auto h = test_mesh.halfedge(f);
-
-        auto v1 = test_mesh.source(h);
-        auto v2 = test_mesh.target(h);
-        auto v3 = test_mesh.target(test_mesh.next(h));
-
-        if (CGAL::collinear(
-            test_mesh.point(v1),
-            test_mesh.point(v2),
-            test_mesh.point(v3)))
-        {
-            ++degenerate_count;
-        }
-    }
-
-    std::cout << "Degenerate faces confirmed: "
-        << degenerate_count << "\n";
-    std::cout << "\nChecking collapsed face neighbors...\n";
-
-    for (auto f : collapsed_faces)
-    {
-        std::cout << "Face " << f.idx() << ": ";
-
-        auto h = test_mesh.halfedge(f);
-        auto current = h;
-
-        do
-        {
-            auto neighbor = test_mesh.face(test_mesh.opposite(current));
-
-            if (neighbor == Mesh::null_face())
-                std::cout << "BORDER ";
-            else
-                std::cout << neighbor.idx() << " ";
-
-            current = test_mesh.next(current);
-
-        } while (current != h);
-
-        std::cout << "\n";
-    }
-    std::cout << "\n--- REMOVING COLLAPSED CLUSTER FROM TEST COPY ---\n";
-    std::vector<std::size_t> component_ids(
-        num_faces(test_mesh),
-        0
-    );
-
-    auto fcm = get(CGAL::face_index, test_mesh);
-
-    auto component_map = boost::make_iterator_property_map(
-        component_ids.begin(),
-        fcm
-    );
-
-    std::size_t component_count =
-        PMP::connected_components(test_mesh, component_map);
-
-    std::vector<std::size_t> component_sizes(component_count, 0);
-
-    for (auto f : faces(test_mesh))
-    {
-        std::size_t id = get(component_map, f);
-        component_sizes[id]++;
-    }
-
-    for (std::size_t i = 0; i < component_count; ++i)
-    {
-        std::cout << "Component " << i
-            << " faces: " << component_sizes[i] << "\n";
-    }
-
-    std::cout << "Connected components before cleanup: "
-        << component_count << "\n";
-    std::size_t removed = PMP::keep_largest_connected_components(test_mesh, 1);
-    std::cout << "Removed faces: "
-        << test_mesh.number_of_removed_faces() << "\n";
-
-    test_mesh.collect_garbage();
 
     std::cout << "\n--- MERGING DUPLICATE BOUNDARY VERTICES ---\n";
 
@@ -342,6 +89,8 @@ int main(int argc, char* argv[])
     std::cout << "Degenerate faces removed: "
         << removed_degenerate << "\n";
 
+    test_mesh.collect_garbage();
+
     std::cout << "Faces remaining: "
         << num_faces(test_mesh) << "\n";
 
@@ -352,39 +101,10 @@ int main(int argc, char* argv[])
         << num_vertices(test_mesh) << "\n";
 
     std::cout << "Duplicate boundary vertices processed.\n";
-    std::cout << "Faces after garbage collection: "
-        << num_faces(test_mesh) << "\n";
-
-    std::cout << "Components removed: " << removed << "\n";
-    std::cout << "Faces after cleanup: " << num_faces(test_mesh) << "\n";
-    /*
-    for (auto f : collapsed_faces)
-    {
-        if (test_mesh.is_valid(f))
-        {
-            CGAL::Euler::remove_face(
-                test_mesh.halfedge(f),
-                test_mesh
-            );
-        }
-    }
-    */
-
-    std::cout << "Remaining faces in test copy: "
-        << num_faces(test_mesh) << "\n";
-
-    std::cout << "Test copy validity: "
-        << CGAL::is_valid_polygon_mesh(test_mesh)
-        << "\n";
-    std::cout << "Test copy face count: "
-        << num_faces(test_mesh) << "\n";
-
-    std::cout << "Original test_mesh face count: "
-        << num_faces(test_mesh) << "\n";
 
     std::vector<Mesh::Halfedge_index> border_cycles;
 
-    CGAL::extract_boundary_cycles(
+    PMP::extract_boundary_cycles(
         test_mesh,
         std::back_inserter(border_cycles)
     );
@@ -538,10 +258,57 @@ int main(int argc, char* argv[])
     std::size_t filled = 0;
     std::size_t failed = 0;
 
-    // Process each boundary independently.
-    for (std::size_t i = 0; i < border_cycles.size(); ++i)
+    // Track failed boundary cycles using robust geometry-based signatures
+    // (sorted tuple coordinates of boundary vertex positions) to prevent infinite loops during dynamic re-extraction
+    using PointCoord = std::tuple<double, double, double>;
+    using GeometricBoundarySignature = std::set<PointCoord>;
+    std::set<GeometricBoundarySignature> failed_boundary_signatures;
+
+    while (true)
     {
-        auto h = border_cycles[i];
+        std::vector<Mesh::Halfedge_index> current_border_cycles;
+        PMP::extract_boundary_cycles(
+            test_mesh,
+            std::back_inserter(current_border_cycles)
+        );
+
+        Mesh::Halfedge_index h = Mesh::null_halfedge();
+        GeometricBoundarySignature current_signature;
+
+        for (auto candidate_h : current_border_cycles)
+        {
+            if (!CGAL::is_border(candidate_h, test_mesh))
+                continue;
+
+            GeometricBoundarySignature signature;
+            auto curr = candidate_h;
+            do
+            {
+                auto pt = test_mesh.point(target(curr, test_mesh));
+                signature.insert({
+                    CGAL::to_double(pt.x()),
+                    CGAL::to_double(pt.y()),
+                    CGAL::to_double(pt.z())
+                });
+                curr = next(curr, test_mesh);
+            } while (curr != candidate_h);
+
+            if (failed_boundary_signatures.find(signature) == failed_boundary_signatures.end())
+            {
+                h = candidate_h;
+                current_signature = std::move(signature);
+                break;
+            }
+        }
+
+        if (h == Mesh::null_halfedge())
+        {
+            // No unattempted boundaries remaining
+            break;
+        }
+
+        std::cout << "\n================================\n";
+        std::cout << "Processing boundary cycle (" << current_signature.size() << " vertices)\n";
 
         std::vector<Kernel::Point_3> boundary_points;
 
@@ -651,14 +418,9 @@ int main(int argc, char* argv[])
 
         if (!CGAL::is_border(h, test_mesh))
         {
-            std::cout << "\nHole " << (i + 1)
-                      << " is no longer a boundary. Skipping.\n";
+            std::cout << "\nBoundary cycle is no longer a border. Skipping.\n";
             continue;
         }
-
-        std::cout << "\n================================\n";
-        std::cout << "Processing hole " << (i + 1)
-                  << " of " << border_cycles.size() << "\n";
 
         std::vector<Mesh::Face_index> patch_faces;
         std::vector<Mesh::Vertex_index> patch_vertices;
@@ -930,6 +692,7 @@ int main(int argc, char* argv[])
         patch_faces.clear();
         patch_vertices.clear();
 
+        bool basic_success = false;
         try
         {
             PMP::triangulate_hole(
@@ -943,6 +706,7 @@ int main(int argc, char* argv[])
             if (!patch_faces.empty())
             {
                 ++filled;
+                basic_success = true;
                 std::cout << "Basic triangulation succeeded.\n";
             }
             else
@@ -956,6 +720,11 @@ int main(int argc, char* argv[])
             ++failed;
             std::cerr << "Basic filling error: "
                       << e.what() << "\n";
+        }
+
+        if (!basic_success)
+        {
+            failed_boundary_signatures.insert(current_signature);
         }
     }
 
