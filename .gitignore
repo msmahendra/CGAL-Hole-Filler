@@ -1,0 +1,31 @@
+﻿# CMake build output
+/build/
+/vcpkg_installed/
+
+# Generated CMake files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# Visual Studio
+.vs/
+
+# Compiled executables
+*.exe
+
+# Generated test output
+/result*.txt
+/test_output*.obj
+
+# Temporary command artifacts
+/Get-ChildItem
+/mins
+/P(
+/P(logs
+/Select-String
+/{})
+
+# Generated diagnostic logs
+/address_test.txt
+/address_test_1.txt
