@@ -14,6 +14,7 @@
 #include <CGAL/Polygon_mesh_processing/repair_degeneracies.h>
 #include <CGAL/Polygon_mesh_processing/fair.h>
 #include <CGAL/linear_least_squares_fitting_3.h>
+#include <CGAL/Polygon_mesh_processing/bbox.h>
 
 #include <iostream>
 #include <vector>
@@ -75,8 +76,14 @@ int main(int argc, char* argv[])
               << num_vertices(mesh) << " vertices, "
               << num_faces(mesh) << " faces.\n";
 
-    Mesh test_mesh = mesh;
+    CGAL::Bbox_3 initial_bbox = PMP::bbox(mesh);
+    double bbox_dx = initial_bbox.xmax() - initial_bbox.xmin();
+    double bbox_dy = initial_bbox.ymax() - initial_bbox.ymin();
+    double bbox_dz = initial_bbox.zmax() - initial_bbox.zmin();
+    double mesh_bbox_diagonal = std::sqrt(bbox_dx * bbox_dx + bbox_dy * bbox_dy + bbox_dz * bbox_dz);
+    std::cout << "Mesh bounding-box diagonal: " << mesh_bbox_diagonal << "\n";
 
+    Mesh test_mesh = mesh;
     std::cout << "\n--- MERGING DUPLICATE BOUNDARY VERTICES ---\n";
 
     PMP::merge_duplicated_vertices_in_boundary_cycles(test_mesh);
@@ -88,8 +95,6 @@ int main(int argc, char* argv[])
 
     std::cout << "Degenerate faces removed: "
         << removed_degenerate << "\n";
-
-    test_mesh.collect_garbage();
 
     std::cout << "Faces remaining: "
         << num_faces(test_mesh) << "\n";
@@ -257,12 +262,43 @@ int main(int argc, char* argv[])
 
     std::size_t filled = 0;
     std::size_t failed = 0;
+    std::size_t filled_adaptive_flat = 0;
+    std::size_t holes_with_interior_adjusted = 0;
+    std::size_t holes_post_fairing_succeeded = 0;
+    std::size_t filled_fallback = 0;
 
-    // Track failed boundary cycles using robust geometry-based signatures
-    // (sorted tuple coordinates of boundary vertex positions) to prevent infinite loops during dynamic re-extraction
+    // Track failed boundary cycles using canonical ordered coordinate sequences to preserve multiplicity
     using PointCoord = std::tuple<double, double, double>;
-    using GeometricBoundarySignature = std::set<PointCoord>;
-    std::set<GeometricBoundarySignature> failed_boundary_signatures;
+    using CanonicalCycle = std::vector<PointCoord>;
+
+    auto get_canonical_cycle = [](const std::vector<PointCoord>& pts) -> CanonicalCycle {
+        if (pts.empty()) return pts;
+        const std::size_t n = pts.size();
+        CanonicalCycle best = pts;
+
+        // Forward cyclic shifts
+        for (std::size_t i = 1; i < n; ++i) {
+            CanonicalCycle rot(n);
+            for (std::size_t j = 0; j < n; ++j) {
+                rot[j] = pts[(i + j) % n];
+            }
+            if (rot < best) best = rot;
+        }
+
+        // Reversed cyclic shifts
+        CanonicalCycle rev = pts;
+        std::reverse(rev.begin(), rev.end());
+        for (std::size_t i = 0; i < n; ++i) {
+            CanonicalCycle rot(n);
+            for (std::size_t j = 0; j < n; ++j) {
+                rot[j] = rev[(i + j) % n];
+            }
+            if (rot < best) best = rot;
+        }
+        return best;
+    };
+
+    std::set<CanonicalCycle> failed_boundary_cycles;
 
     while (true)
     {
@@ -273,19 +309,19 @@ int main(int argc, char* argv[])
         );
 
         Mesh::Halfedge_index h = Mesh::null_halfedge();
-        GeometricBoundarySignature current_signature;
+        CanonicalCycle current_canonical;
 
         for (auto candidate_h : current_border_cycles)
         {
             if (!CGAL::is_border(candidate_h, test_mesh))
                 continue;
 
-            GeometricBoundarySignature signature;
+            std::vector<PointCoord> cycle_coords;
             auto curr = candidate_h;
             do
             {
                 auto pt = test_mesh.point(target(curr, test_mesh));
-                signature.insert({
+                cycle_coords.push_back({
                     CGAL::to_double(pt.x()),
                     CGAL::to_double(pt.y()),
                     CGAL::to_double(pt.z())
@@ -293,22 +329,20 @@ int main(int argc, char* argv[])
                 curr = next(curr, test_mesh);
             } while (curr != candidate_h);
 
-            if (failed_boundary_signatures.find(signature) == failed_boundary_signatures.end())
+            CanonicalCycle canonical = get_canonical_cycle(cycle_coords);
+            if (failed_boundary_cycles.find(canonical) == failed_boundary_cycles.end())
             {
                 h = candidate_h;
-                current_signature = std::move(signature);
+                current_canonical = std::move(canonical);
                 break;
             }
         }
 
         if (h == Mesh::null_halfedge())
         {
-            // No unattempted boundaries remaining
+            // All remaining boundary cycles have been attempted or none remain
             break;
         }
-
-        std::cout << "\n================================\n";
-        std::cout << "Processing boundary cycle (" << current_signature.size() << " vertices)\n";
 
         std::vector<Kernel::Point_3> boundary_points;
 
@@ -418,19 +452,27 @@ int main(int argc, char* argv[])
 
         if (!CGAL::is_border(h, test_mesh))
         {
-            std::cout << "\nBoundary cycle is no longer a border. Skipping.\n";
+            std::cout << "\nBoundary is no longer border. Skipping.\n";
+            failed_boundary_cycles.insert(current_canonical);
             continue;
         }
+
+        std::cout << "\n================================\n";
+        std::cout << "Processing boundary hole ("
+                  << current_canonical.size() << " boundary vertices)\n";
+
+        // Snapshot mesh state before advanced hole filling so fallback can start from a clean, valid state
+        Mesh pre_advanced_mesh = test_mesh;
 
         std::vector<Mesh::Face_index> patch_faces;
         std::vector<Mesh::Vertex_index> patch_vertices;
 
-        bool fairing_success = false;
+        bool advanced_fill_success = false;
 
-        // First attempt: triangulation, refinement and fairing.
+        // First attempt: triangulation, refinement and fairing (Adaptive Flat).
         try
         {
-            auto result = PMP::triangulate_and_refine_hole(
+            PMP::triangulate_and_refine_hole(
                 test_mesh,
                 h,
                 CGAL::parameters::face_output_iterator(
@@ -441,38 +483,7 @@ int main(int argc, char* argv[])
                 .density_control_factor(0.75)
             );
 
-            fairing_success = true;
-            if (false && fairing_success && !patch_vertices.empty())
-            {
-                std::set<Mesh::Vertex_index> fair_region;
-
-                // Include all newly created patch vertices
-                for (auto v : patch_vertices)
-                {
-                    fair_region.insert(v);
-                }
-
-                // Include one ring of surrounding vertices
-                for (auto v : patch_vertices)
-                {
-                    for (auto h : CGAL::halfedges_around_target(v, test_mesh))
-                    {
-                        fair_region.insert(source(h, test_mesh));
-                    }
-                }
-
-                std::vector<Mesh::Vertex_index> fair_vertices(
-                    fair_region.begin(), fair_region.end());
-
-                bool expanded_fairing_success = PMP::fair(
-                    test_mesh,
-                    fair_vertices,
-                    CGAL::parameters::fairing_continuity(1));
-
-                std::cout << "Expanded fairing: "
-                    << (expanded_fairing_success ? "SUCCESS" : "FAILED")
-                    << std::endl;
-            }
+            advanced_fill_success = !patch_faces.empty();
 
             std::cout << "Advanced patch faces: "
                       << patch_faces.size() << "\n";
@@ -483,6 +494,7 @@ int main(int argc, char* argv[])
             if (!patch_faces.empty())
             {
                 ++filled;
+                ++filled_adaptive_flat;
 
                 std::cout << "Hole filled using advanced method.\n";
 
@@ -618,9 +630,12 @@ int main(int argc, char* argv[])
                         distance = distance_it->second;
                     }
 
-                    double t =
-                        (distance - transition_start_distance) / transition_width;
-                    t = (std::max)(0.0, (std::min)(1.0, t));
+                    double t = 0.0;
+                    if (transition_width > 1e-12)
+                    {
+                        t = (distance - transition_start_distance) / transition_width;
+                        t = (std::max)(0.0, (std::min)(1.0, t));
+                    }
 
                     double smooth_weight = t * t * (3.0 - 2.0 * t);
                    
@@ -652,11 +667,21 @@ int main(int argc, char* argv[])
                     ++adjusted_vertices;
                 }
 
+                if (adjusted_vertices > 0)
+                {
+                    ++holes_with_interior_adjusted;
+                }
                 std::cout << "Adaptive Flat adjusted vertices: "
                     << adjusted_vertices << "\n";
 
                 std::cout << "Maximum Adaptive Flat movement: "
                     << max_adjustment << "\n";
+                if (mesh_bbox_diagonal > 1e-12)
+                {
+                    double rel_movement = (max_adjustment / mesh_bbox_diagonal) * 100.0;
+                    std::cout << "Relative movement (% of bbox diagonal): "
+                        << rel_movement << "%\n";
+                }
                 // Smooth the patch after Adaptive Flat
                 if (!patch_vertices.empty())
                 {
@@ -666,16 +691,20 @@ int main(int argc, char* argv[])
                         CGAL::parameters::fairing_continuity(0)
                     );
 
+                    if (post_flat_fairing_success)
+                    {
+                        ++holes_post_fairing_succeeded;
+                    }
                     std::cout << "Post Adaptive Flat fairing: "
                         << (post_flat_fairing_success ? "SUCCESS" : "FAILED")
                         << std::endl;
                 }
 
 
-                if (fairing_success)
-                    std::cout << "Fairing successful.\n";
-                else
-                    std::cout << "WARNING: Patch created, but fairing failed.\n";
+                if (patch_vertices.empty())
+                {
+                    std::cout << "Adaptive Flat complete (no interior vertices to fair).\n";
+                }
 
                 continue;
             }
@@ -686,18 +715,56 @@ int main(int argc, char* argv[])
                       << e.what() << "\n";
         }
 
-        // Second attempt: basic triangulation.
-        std::cout << "Trying basic triangulation...\n";
+        // Advanced filling failed or produced no patch.
+        // Rollback to clean pre-attempt mesh state to avoid stale/corrupted topology.
+        test_mesh = std::move(pre_advanced_mesh);
+
+        // Find the boundary halfedge corresponding to this cycle on the clean mesh
+        Mesh::Halfedge_index fallback_h = Mesh::null_halfedge();
+        for (auto curr_h : halfedges(test_mesh))
+        {
+            if (CGAL::is_border(curr_h, test_mesh))
+            {
+                std::vector<PointCoord> coords;
+                auto walk_h = curr_h;
+                do
+                {
+                    auto pt = test_mesh.point(target(walk_h, test_mesh));
+                    coords.push_back({
+                        CGAL::to_double(pt.x()),
+                        CGAL::to_double(pt.y()),
+                        CGAL::to_double(pt.z())
+                    });
+                    walk_h = next(walk_h, test_mesh);
+                } while (walk_h != curr_h);
+
+                if (get_canonical_cycle(coords) == current_canonical)
+                {
+                    fallback_h = curr_h;
+                    break;
+                }
+            }
+        }
+
+        if (fallback_h == Mesh::null_halfedge())
+        {
+            std::cerr << "Fallback error: could not relocate boundary halfedge on clean mesh.\n";
+            failed_boundary_cycles.insert(current_canonical);
+            ++failed;
+            continue;
+        }
+
+        // Second attempt: basic triangulation fallback.
+        std::cout << "Trying basic triangulation fallback...\n";
 
         patch_faces.clear();
         patch_vertices.clear();
 
-        bool basic_success = false;
         try
         {
             PMP::triangulate_hole(
                 test_mesh,
-                h,
+                fallback_h,
                 CGAL::parameters::face_output_iterator(
                     std::back_inserter(patch_faces))
                 .use_2d_constrained_delaunay_triangulation(false)
@@ -706,31 +773,32 @@ int main(int argc, char* argv[])
             if (!patch_faces.empty())
             {
                 ++filled;
-                basic_success = true;
+                ++filled_fallback;
                 std::cout << "Basic triangulation succeeded.\n";
             }
             else
             {
                 ++failed;
+                failed_boundary_cycles.insert(current_canonical);
                 std::cout << "Hole filling failed.\n";
             }
         }
         catch (const std::exception& e)
         {
             ++failed;
+            failed_boundary_cycles.insert(current_canonical);
             std::cerr << "Basic filling error: "
                       << e.what() << "\n";
-        }
-
-        if (!basic_success)
-        {
-            failed_boundary_signatures.insert(current_signature);
         }
     }
 
     std::cout << "\n================================\n";
     std::cout << "HOLE FILLING SUMMARY\n";
-    std::cout << "Filled holes: " << filled << "\n";
+    std::cout << "Filled holes (total): " << filled << "\n";
+    std::cout << "Holes filled by Adaptive Flat (primary): " << filled_adaptive_flat << "\n";
+    std::cout << "  - of which had interior vertices adjusted: " << holes_with_interior_adjusted << "\n";
+    std::cout << "  - of which post-flat fairing succeeded: " << holes_post_fairing_succeeded << "\n";
+    std::cout << "Holes filled by basic triangulation fallback: " << filled_fallback << "\n";
     std::cout << "Failed holes: " << failed << "\n";
 
     std::size_t remaining_boundaries = 0;
